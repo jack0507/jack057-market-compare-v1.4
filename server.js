@@ -134,9 +134,15 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, "127.0.0.1", () => {
-  console.log(`Finance comparison app running at http://localhost:${PORT}`);
-});
+if (process.env.VERCEL) {
+  server.listen(PORT, () => {
+    console.log(`Finance comparison app running on Vercel port ${PORT}`);
+  });
+} else {
+  server.listen(PORT, "127.0.0.1", () => {
+    console.log(`Finance comparison app running at http://localhost:${PORT}`);
+  });
+}
 
 function normalizeTicker(value) {
   return String(value || "")
