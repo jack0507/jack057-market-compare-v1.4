@@ -11,6 +11,12 @@ const CACHE_TTL_MS = 20_000;
 const SEARCH_CACHE_TTL_MS = 5 * 60_000;
 const EARNINGS_CACHE_TTL_MS = 60 * 60_000;
 const FUNDAMENTALS_CACHE_TTL_MS = 12 * 60 * 60_000;
+const SUGGEST_REMOTE_TIMEOUT_MS = 1_600;
+const SUGGEST_FAST_REMOTE_TIMEOUT_MS = 800;
+const RATE_LIMIT_WINDOW_MS = 60_000;
+const RATE_LIMIT_MAX_REQUESTS = 120;
+const ANALYZE_CACHE_CONTROL = "public, s-maxage=30, stale-while-revalidate=120";
+const SUGGEST_CACHE_CONTROL = "public, s-maxage=300, stale-while-revalidate=600";
 const CALENDAR_SCAN_DAYS = 150;
 const CALENDAR_CHUNK_SIZE = 8;
 const FINVIZ_BASE_URL = "https://finviz.com";
@@ -34,6 +40,7 @@ const earningsCache = new Map();
 const calendarDateCache = new Map();
 const fundamentalsCache = new Map();
 const secTickerCache = { timestamp: 0, data: null };
+const rateLimitCache = new Map();
 
 const COMMON_TICKER_ROWS = [
   ["AAPL", "Apple Inc.", "STOCKS", "NASDAQ-GS"],
@@ -117,18 +124,24 @@ export async function handleRequest(req, res) {
     }
 
     if (url.pathname === "/api/analyze") {
+      if (!allowRequest(req, "analyze")) {
+        return sendJson(res, { error: "Too many requests. Please wait a minute and try again." }, 429);
+      }
       const ticker = normalizeTicker(url.searchParams.get("ticker"));
       if (!ticker) {
         return sendJson(res, { error: "Enter a stock or ETF ticker." }, 400);
       }
       const data = await analyzeTicker(ticker);
-      return sendJson(res, data);
+      return sendJson(res, data, 200, ANALYZE_CACHE_CONTROL);
     }
 
     if (url.pathname === "/api/suggest") {
+      if (!allowRequest(req, "suggest")) {
+        return sendJson(res, { error: "Too many requests. Please wait a minute and try again." }, 429);
+      }
       const query = String(url.searchParams.get("q") || "").trim();
       const suggestions = await suggestTickers(query);
-      return sendJson(res, { query, suggestions });
+      return sendJson(res, { query, suggestions }, 200, SUGGEST_CACHE_CONTROL);
     }
 
     return serveStatic(url.pathname, res);
@@ -147,6 +160,36 @@ if (isMainModule && !process.env.VERCEL) {
   server.listen(PORT, "127.0.0.1", () => {
     console.log(`Finance comparison app running at http://localhost:${PORT}`);
   });
+}
+
+function allowRequest(req, bucket) {
+  const now = Date.now();
+  const key = `${bucket}:${clientIp(req)}`;
+  const current = rateLimitCache.get(key);
+  if (!current || now >= current.resetAt) {
+    rateLimitCache.set(key, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
+    pruneRateLimit(now);
+    return true;
+  }
+
+  current.count += 1;
+  return current.count <= RATE_LIMIT_MAX_REQUESTS;
+}
+
+function clientIp(req) {
+  const forwarded = String(req.headers["x-forwarded-for"] || "");
+  return forwarded.split(",")[0].trim() ||
+    String(req.headers["x-real-ip"] || "").trim() ||
+    "local";
+}
+
+function pruneRateLimit(now) {
+  if (rateLimitCache.size < 1_000) return;
+  for (const [key, value] of rateLimitCache) {
+    if (now >= value.resetAt) {
+      rateLimitCache.delete(key);
+    }
+  }
 }
 
 function normalizeTicker(value) {
@@ -494,22 +537,23 @@ async function suggestTickers(query) {
   const compactQuery = compactSymbol(query);
   const exactLocal = localResults.some((item) => compactSymbol(item.symbol) === compactQuery);
   const strongLocalMatch = exactLocal || (localResults[0]?.confidence || 0) >= 90;
-  const nasdaqResults = strongLocalMatch
-    ? []
-    : await fetchNasdaqAutocomplete(query).catch(() => []);
+  const remoteTimeoutMs = exactLocal ? 0 : strongLocalMatch ? SUGGEST_FAST_REMOTE_TIMEOUT_MS : SUGGEST_REMOTE_TIMEOUT_MS;
+  const externalResults = remoteTimeoutMs
+    ? await fetchRemoteTickerSuggestions(query, remoteTimeoutMs)
+    : [];
 
   const merged = new Map();
-  [...nasdaqResults, ...localResults].forEach((item) => {
+  [...externalResults, ...localResults].forEach((item) => {
     const symbol = normalizeTicker(item.symbol);
     if (!symbol) return;
     const existing = merged.get(symbol);
     const candidate = {
       symbol,
-      name: cleanSecurityName(item.name || symbol),
-      asset: item.asset || item.quoteType || "STOCKS",
-      exchange: exchangeLabel(item.exchange || item.mrktCategory || ""),
+      name: cleanSecurityName(item.name || item.shortname || item.longname || symbol),
+      asset: item.asset || item.quoteType || item.typeDisp || "STOCKS",
+      exchange: exchangeLabel(item.exchange || item.exchDisp || item.mrktCategory || ""),
       nasdaq100: item.nasdaq100 === "Y",
-      popularity: item.popularity || 0
+      popularity: item.popularity || numberOrNull(item.score) || 0
     };
     if (!existing || suggestionScore(candidate, query) > suggestionScore(existing, query)) {
       merged.set(symbol, candidate);
@@ -530,20 +574,69 @@ async function suggestTickers(query) {
   return suggestions;
 }
 
-async function fetchNasdaqAutocomplete(query) {
+async function fetchRemoteTickerSuggestions(query, timeoutMs) {
+  const [nasdaq, yahoo] = await Promise.allSettled([
+    fetchNasdaqAutocomplete(query, timeoutMs),
+    fetchYahooSearch(query, timeoutMs)
+  ]);
+
+  return [
+    ...(nasdaq.status === "fulfilled" ? nasdaq.value : []),
+    ...(yahoo.status === "fulfilled" ? yahoo.value : [])
+  ];
+}
+
+async function fetchNasdaqAutocomplete(query, timeoutMs = SUGGEST_REMOTE_TIMEOUT_MS) {
   const search = encodeURIComponent(String(query || "").trim());
   if (!search) return [];
   const url = `https://api.nasdaq.com/api/autocomplete/slookup/25?search=${search}`;
-  const json = await fetchJson(url);
+  const json = await fetchJson(url, {}, { timeoutMs });
   return Array.isArray(json?.data) ? json.data : [];
+}
+
+async function fetchYahooSearch(query, timeoutMs = SUGGEST_REMOTE_TIMEOUT_MS) {
+  const search = encodeURIComponent(String(query || "").trim());
+  if (!search) return [];
+  const url = `https://query1.finance.yahoo.com/v1/finance/search?q=${search}&quotesCount=12&newsCount=0&listsCount=0`;
+  const json = await fetchJson(url, {}, { timeoutMs });
+  const quotes = Array.isArray(json?.quotes) ? json.quotes : [];
+  return quotes
+    .filter((quote) => quote?.symbol)
+    .map((quote) => ({
+      symbol: quote.symbol,
+      name: quote.shortname || quote.longname || quote.name || quote.symbol,
+      asset: yahooQuoteType(quote.quoteType || quote.typeDisp),
+      exchange: quote.exchDisp || quote.exchange || "",
+      popularity: numberOrNull(quote.score) || 0
+    }));
+}
+
+function yahooQuoteType(value) {
+  const normalized = String(value || "").toUpperCase();
+  if (normalized.includes("ETF")) return "ETF";
+  if (normalized.includes("MUTUAL")) return "MUTUALFUND";
+  if (normalized.includes("INDEX")) return "INDEX";
+  if (normalized.includes("EQUITY")) return "STOCKS";
+  return normalized || "STOCKS";
 }
 
 function localTickerMatches(query) {
   return COMMON_TICKERS
     .map((item) => ({ ...item, confidence: suggestionScore(item, query) }))
-    .filter((item) => item.confidence >= 30)
+    .filter((item) => item.confidence >= 45 && isCredibleLocalMatch(item, query))
     .sort((a, b) => b.confidence - a.confidence || b.popularity - a.popularity)
     .slice(0, 8);
+}
+
+function isCredibleLocalMatch(item, query) {
+  const compactQuery = compactSymbol(query);
+  const symbol = compactSymbol(item.symbol);
+  const name = compactSymbol(item.name || "");
+  return symbol === compactQuery ||
+    symbol.startsWith(compactQuery) ||
+    compactQuery.startsWith(symbol) ||
+    name.startsWith(compactQuery) ||
+    name.includes(compactQuery);
 }
 
 function suggestionScore(item, query) {
@@ -778,9 +871,9 @@ function latestFactByEnd(rows) {
   return byEnd;
 }
 
-async function fetchJson(url, headers = {}) {
+async function fetchJson(url, headers = {}, options = {}) {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 10_000);
+  const timeout = setTimeout(() => controller.abort(), options.timeoutMs || 10_000);
   try {
     const response = await fetch(url, {
       signal: controller.signal,
@@ -840,10 +933,10 @@ async function serveStatic(pathname, res) {
   }
 }
 
-function sendJson(res, payload, status = 200) {
+function sendJson(res, payload, status = 200, cacheControl = "no-store") {
   res.writeHead(status, {
     "content-type": "application/json; charset=utf-8",
-    "cache-control": "no-store"
+    "cache-control": cacheControl
   });
   res.end(JSON.stringify(payload));
 }
