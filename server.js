@@ -79,8 +79,11 @@ const COMMON_TICKER_ROWS = [
   ["DIA", "SPDR Dow Jones Industrial Average ETF Trust", "ETF", "NYSE Arca"],
   ["IWM", "iShares Russell 2000 ETF", "ETF", "NYSE Arca"],
   ["VTI", "Vanguard Total Stock Market ETF", "ETF", "NYSE Arca"],
+  ["VXUS", "Vanguard Total International Stock ETF", "ETF", "NASDAQ-GM"],
+  ["AVUV", "Avantis U.S. Small Cap Value ETF", "ETF", "NYSE Arca"],
   ["VOO", "Vanguard S&P 500 ETF", "ETF", "NYSE Arca"],
   ["IVV", "iShares Core S&P 500 ETF", "ETF", "NYSE Arca"],
+  ["SOXX", "iShares Semiconductor ETF", "ETF", "NASDAQ-GM"],
   ["XLK", "Technology Select Sector SPDR Fund", "ETF", "NYSE Arca"],
   ["XLF", "Financial Select Sector SPDR Fund", "ETF", "NYSE Arca"],
   ["XLE", "Energy Select Sector SPDR Fund", "ETF", "NYSE Arca"],
@@ -192,15 +195,18 @@ async function analyzeTicker(ticker) {
   const currentRatio = parseMetricNumber(snapshot["Current Ratio"]);
   const exchange = finviz.exchange || "Finviz";
   const category = finviz.categories.find((item) => item !== exchange && item !== "USA") || "Equity";
+  const quoteType = finviz.categories.some((item) => isFundLike(item)) ? "ETF" : category;
   const fundamentals = {
     currentRatio,
     source: "Finviz snapshot",
     metrics: snapshot
   };
-  const finvizEarnings = finvizEarningsInfo(snapshot, finviz.chart.chartEvents);
-  const earningsFallback = finvizEarnings?.next?.date
+  const finvizEarnings = isFundLike(quoteType)
+    ? { label: "N/A", detail: "ETF or fund", source: "Finviz quote page" }
+    : finvizEarningsInfo(snapshot, finviz.chart.chartEvents);
+  const earningsFallback = isFundLike(quoteType) || finvizEarnings?.next?.date
     ? null
-    : await fetchUpcomingEarnings(ticker, "Equity").catch(() => null);
+    : await fetchUpcomingEarnings(ticker, quoteType).catch(() => null);
   const earnings = mergeEarningsDateFallback(finvizEarnings, earningsFallback);
 
   const data = {
@@ -484,10 +490,13 @@ async function suggestTickers(query) {
     return cached.data;
   }
 
-  const [nasdaqResults, localResults] = await Promise.all([
-    fetchNasdaqAutocomplete(query).catch(() => []),
-    Promise.resolve(localTickerMatches(query))
-  ]);
+  const localResults = localTickerMatches(query);
+  const compactQuery = compactSymbol(query);
+  const exactLocal = localResults.some((item) => compactSymbol(item.symbol) === compactQuery);
+  const strongLocalMatch = exactLocal || (localResults[0]?.confidence || 0) >= 90;
+  const nasdaqResults = strongLocalMatch
+    ? []
+    : await fetchNasdaqAutocomplete(query).catch(() => []);
 
   const merged = new Map();
   [...nasdaqResults, ...localResults].forEach((item) => {
@@ -1033,7 +1042,13 @@ function latestDate(...values) {
 
 function isFundLike(quoteType) {
   const normalized = String(quoteType || "").toUpperCase();
-  return normalized === "ETF" || normalized === "MUTUALFUND" || normalized === "INDEX";
+  return normalized === "ETF" ||
+    normalized === "MUTUALFUND" ||
+    normalized === "MUTUAL FUND" ||
+    normalized === "INDEX" ||
+    normalized.includes("EXCHANGE TRADED") ||
+    normalized.includes(" ETF") ||
+    normalized.includes("FUND");
 }
 
 function cleanSecurityName(value) {
