@@ -104,7 +104,7 @@ const MIME_TYPES = {
   ".svg": "image/svg+xml; charset=utf-8"
 };
 
-const server = http.createServer(async (req, res) => {
+export async function handleRequest(req, res) {
   try {
     const url = new URL(req.url, `http://${req.headers.host}`);
 
@@ -132,13 +132,14 @@ const server = http.createServer(async (req, res) => {
     const message = error instanceof Error ? error.message : "Unexpected server error.";
     sendJson(res, { error: message }, 500);
   }
-});
+}
 
-if (process.env.VERCEL) {
-  server.listen(PORT, () => {
-    console.log(`Finance comparison app running on Vercel port ${PORT}`);
-  });
-} else {
+export default handleRequest;
+
+const server = http.createServer(handleRequest);
+const isMainModule = process.argv[1] && path.resolve(process.argv[1]) === __filename;
+
+if (isMainModule && !process.env.VERCEL) {
   server.listen(PORT, "127.0.0.1", () => {
     console.log(`Finance comparison app running at http://localhost:${PORT}`);
   });
