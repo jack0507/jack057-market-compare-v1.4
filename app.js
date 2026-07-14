@@ -1,0 +1,754 @@
+const form = document.querySelector("#tickerForm");
+const input = document.querySelector("#tickerInput");
+const suggestionsPanel = document.querySelector("#tickerSuggestions");
+const body = document.querySelector("#comparisonBody");
+const tableHead = document.querySelector("thead");
+const tickerCount = document.querySelector("#tickerCount");
+const lastUpdated = document.querySelector("#lastUpdated");
+const sessionMeta = document.querySelector("#sessionMeta");
+const refreshAllButton = document.querySelector("#refreshAllButton");
+const clearButton = document.querySelector("#clearButton");
+const autoRefreshToggle = document.querySelector("#autoRefreshToggle");
+const toast = document.querySelector("#toast");
+
+const STORAGE_KEY = "marketCompareTickers";
+const REFRESH_MS = 60_000;
+const state = {
+  order: [],
+  rows: new Map(),
+  timer: null,
+  suggestions: [],
+  highlightedSuggestion: -1,
+  suggestionAbort: null,
+  suggestionTimer: null,
+  sort: null,
+  draggedTicker: null,
+  dropTargetTicker: null,
+  dropAfterTarget: false
+};
+
+const priceFormatter = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+  maximumFractionDigits: 2
+});
+const compactFormatter = new Intl.NumberFormat("en-US", {
+  notation: "compact",
+  maximumFractionDigits: 2
+});
+const numberFormatter = new Intl.NumberFormat("en-US", {
+  maximumFractionDigits: 2
+});
+const ratioFormatter = new Intl.NumberFormat("en-US", {
+  maximumFractionDigits: 2
+});
+const dateFormatter = new Intl.DateTimeFormat("en-US", {
+  month: "short",
+  day: "numeric",
+  year: "numeric"
+});
+const timeFormatter = new Intl.DateTimeFormat("en-US", {
+  hour: "numeric",
+  minute: "2-digit"
+});
+
+hydrate();
+render();
+syncAutoRefresh();
+
+form.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  await addTicker(input.value);
+});
+
+input.addEventListener("input", () => {
+  queueSuggestions(input.value);
+});
+
+input.addEventListener("keydown", (event) => {
+  if (suggestionsPanel.hidden || !state.suggestions.length) return;
+
+  if (event.key === "ArrowDown") {
+    event.preventDefault();
+    state.highlightedSuggestion = (state.highlightedSuggestion + 1) % state.suggestions.length;
+    renderSuggestions();
+  }
+
+  if (event.key === "ArrowUp") {
+    event.preventDefault();
+    state.highlightedSuggestion =
+      (state.highlightedSuggestion - 1 + state.suggestions.length) % state.suggestions.length;
+    renderSuggestions();
+  }
+
+  if (event.key === "Enter") {
+    event.preventDefault();
+    const choice = state.suggestions[Math.max(0, state.highlightedSuggestion)];
+    if (choice) {
+      addTicker(choice.symbol, { preferredSymbol: choice.symbol });
+    }
+  }
+
+  if (event.key === "Escape") {
+    closeSuggestions();
+  }
+});
+
+suggestionsPanel.addEventListener("mousedown", (event) => {
+  event.preventDefault();
+});
+
+suggestionsPanel.addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-symbol]");
+  if (!button) return;
+  addTicker(button.dataset.symbol, { preferredSymbol: button.dataset.symbol });
+});
+
+document.addEventListener("click", (event) => {
+  if (!form.contains(event.target)) closeSuggestions();
+});
+
+refreshAllButton.addEventListener("click", () => {
+  refreshAll();
+});
+
+clearButton.addEventListener("click", () => {
+  state.order = [];
+  state.rows.clear();
+  state.sort = null;
+  persist();
+  render();
+  showToast("Table cleared.");
+});
+
+autoRefreshToggle.addEventListener("change", syncAutoRefresh);
+
+tableHead.addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-sort]");
+  if (!button) return;
+  sortRows(button.dataset.sort);
+});
+
+body.addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-action]");
+  if (!button) return;
+  const ticker = button.dataset.ticker;
+  const action = button.dataset.action;
+
+  if (action === "remove") {
+    state.order = state.order.filter((item) => item !== ticker);
+    state.rows.delete(ticker);
+    persist();
+    render();
+    showToast(`${ticker} removed.`);
+  }
+
+  if (action === "refresh") {
+    loadTicker(ticker, { silent: false });
+  }
+});
+
+body.addEventListener("dragstart", (event) => {
+  const row = event.target.closest("tr[data-ticker]");
+  if (!row || !row.draggable) return;
+  state.draggedTicker = row.dataset.ticker;
+  row.classList.add("dragging");
+  event.dataTransfer.effectAllowed = "move";
+  event.dataTransfer.setData("text/plain", state.draggedTicker);
+});
+
+body.addEventListener("dragover", (event) => {
+  const row = event.target.closest("tr[data-ticker]");
+  if (!row || !state.draggedTicker || row.dataset.ticker === state.draggedTicker) return;
+  event.preventDefault();
+  clearDragMarkers();
+  row.classList.add("drag-over");
+  event.dataTransfer.dropEffect = "move";
+});
+
+body.addEventListener("drop", (event) => {
+  const row = event.target.closest("tr[data-ticker]");
+  if (!row || !state.draggedTicker || row.dataset.ticker === state.draggedTicker) return;
+  event.preventDefault();
+  const rect = row.getBoundingClientRect();
+  const insertAfter = event.clientY > rect.top + rect.height / 2;
+  moveTicker(state.draggedTicker, row.dataset.ticker, insertAfter);
+});
+
+body.addEventListener("dragend", () => {
+  state.draggedTicker = null;
+  state.dropTargetTicker = null;
+  clearDragMarkers();
+});
+
+body.addEventListener("pointerdown", (event) => {
+  const handle = event.target.closest(".drag-handle");
+  const row = handle?.closest("tr[data-ticker]");
+  if (!row) return;
+
+  state.draggedTicker = row.dataset.ticker;
+  state.dropTargetTicker = null;
+  state.dropAfterTarget = false;
+  row.classList.add("dragging");
+  document.body.classList.add("is-dragging-row");
+  event.preventDefault();
+});
+
+document.addEventListener("pointermove", (event) => {
+  if (!state.draggedTicker) return;
+  const row = document.elementFromPoint(event.clientX, event.clientY)?.closest("tr[data-ticker]");
+  if (!row || row.dataset.ticker === state.draggedTicker) return;
+
+  const rect = row.getBoundingClientRect();
+  state.dropTargetTicker = row.dataset.ticker;
+  state.dropAfterTarget = event.clientY > rect.top + rect.height / 2;
+  clearDragMarkers();
+  row.classList.add("drag-over");
+});
+
+document.addEventListener("pointerup", () => {
+  if (!state.draggedTicker) return;
+  const sourceTicker = state.draggedTicker;
+  const targetTicker = state.dropTargetTicker;
+  const insertAfter = state.dropAfterTarget;
+
+  state.draggedTicker = null;
+  state.dropTargetTicker = null;
+  state.dropAfterTarget = false;
+  document.body.classList.remove("is-dragging-row");
+  clearDragMarkers();
+
+  if (targetTicker && targetTicker !== sourceTicker) {
+    moveTicker(sourceTicker, targetTicker, insertAfter);
+  }
+});
+
+function hydrate() {
+  const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
+  saved.filter(Boolean).forEach((ticker) => {
+    state.order.push(ticker);
+    state.rows.set(ticker, { status: "loading", ticker });
+  });
+  state.order.forEach((ticker) => loadTicker(ticker, { silent: true }));
+}
+
+async function addTicker(rawTicker, options = {}) {
+  const attemptedTicker = normalizeTicker(rawTicker);
+  const resolved = options.preferredSymbol
+    ? { symbol: options.preferredSymbol, corrected: false }
+    : await resolveTicker(rawTicker);
+  const ticker = normalizeTicker(resolved?.symbol || rawTicker);
+
+  if (!ticker) {
+    showToast("Enter a valid ticker.");
+    return;
+  }
+  if (state.rows.has(ticker)) {
+    showToast(`${ticker} is already in the table.`);
+    input.value = "";
+    return;
+  }
+
+  state.order.push(ticker);
+  state.rows.set(ticker, { status: "loading", ticker });
+  input.value = "";
+  closeSuggestions();
+  persist();
+  render();
+  if (resolved?.corrected && attemptedTicker && attemptedTicker !== ticker) {
+    showToast(`Corrected ${attemptedTicker} to ${ticker}.`);
+  }
+  loadTicker(ticker, { silent: false });
+}
+
+async function resolveTicker(rawTicker) {
+  const normalized = normalizeTicker(rawTicker);
+  if (!normalized) return null;
+
+  const suggestions = await getSuggestions(rawTicker).catch(() => []);
+  const exact = suggestions.find((item) => normalizeTicker(item.symbol) === normalized);
+  if (exact) {
+    return { symbol: exact.symbol, corrected: false };
+  }
+
+  const best = suggestions[0];
+  const runnerUp = suggestions[1];
+  const isClearCorrection = best && best.confidence >= 45 && (!runnerUp || best.confidence - runnerUp.confidence >= 8);
+  if (best && (best.confidence >= 62 || isClearCorrection)) {
+    return { symbol: best.symbol, corrected: true };
+  }
+
+  return { symbol: normalized, corrected: false };
+}
+
+async function loadTicker(ticker, { silent }) {
+  const existing = state.rows.get(ticker) || { ticker };
+  state.rows.set(ticker, { ...existing, status: "loading", error: null });
+  render();
+
+  try {
+    const response = await fetch(`/api/analyze?ticker=${encodeURIComponent(ticker)}`);
+    const payload = await response.json();
+    if (!response.ok) {
+      throw new Error(payload.error || "Market data is unavailable.");
+    }
+    state.rows.set(ticker, {
+      ticker,
+      status: "ready",
+      data: payload,
+      refreshedAt: new Date()
+    });
+    updateMeta();
+    if (!silent) showToast(`${ticker} updated.`);
+  } catch (error) {
+    state.rows.set(ticker, {
+      ticker,
+      status: "error",
+      error: error.message || "Unable to load ticker."
+    });
+    if (!silent) showToast(`${ticker}: ${error.message || "Unable to load ticker."}`);
+  } finally {
+    if (state.sort) {
+      state.order.sort((a, b) => compareRows(a, b, state.sort.key, state.sort.direction));
+      persist();
+    }
+    render();
+  }
+}
+
+function queueSuggestions(value) {
+  window.clearTimeout(state.suggestionTimer);
+  const query = value.trim();
+
+  if (query.length < 2) {
+    closeSuggestions();
+    return;
+  }
+
+  state.suggestionTimer = window.setTimeout(async () => {
+    try {
+      const suggestions = await getSuggestions(query);
+      state.suggestions = suggestions;
+      state.highlightedSuggestion = suggestions.length ? 0 : -1;
+      renderSuggestions();
+    } catch {
+      closeSuggestions();
+    }
+  }, 180);
+}
+
+async function getSuggestions(query) {
+  if (state.suggestionAbort) {
+    state.suggestionAbort.abort();
+  }
+
+  state.suggestionAbort = new AbortController();
+  const response = await fetch(`/api/suggest?q=${encodeURIComponent(query)}`, {
+    signal: state.suggestionAbort.signal
+  });
+  const payload = await response.json();
+  if (!response.ok) {
+    throw new Error(payload.error || "Unable to load suggestions.");
+  }
+  return Array.isArray(payload.suggestions) ? payload.suggestions : [];
+}
+
+function renderSuggestions() {
+  input.setAttribute("aria-expanded", state.suggestions.length ? "true" : "false");
+  if (!state.suggestions.length) {
+    suggestionsPanel.hidden = true;
+    suggestionsPanel.innerHTML = "";
+    return;
+  }
+
+  suggestionsPanel.hidden = false;
+  suggestionsPanel.innerHTML = state.suggestions.map((item, index) => `
+    <button class="suggestion-item ${index === state.highlightedSuggestion ? "active" : ""}" type="button" role="option" aria-selected="${index === state.highlightedSuggestion}" data-symbol="${escapeAttr(item.symbol)}">
+      <span class="suggestion-symbol">${escapeHtml(item.symbol)}</span>
+      <span>
+        <strong>${escapeHtml(item.name || item.symbol)}</strong>
+        <span class="suggestion-name">${escapeHtml(item.exchange || "Market")}</span>
+      </span>
+      <span class="suggestion-meta">${escapeHtml(item.asset || "Stock")}</span>
+    </button>
+  `).join("");
+}
+
+function closeSuggestions() {
+  window.clearTimeout(state.suggestionTimer);
+  if (state.suggestionAbort) {
+    state.suggestionAbort.abort();
+    state.suggestionAbort = null;
+  }
+  state.suggestions = [];
+  state.highlightedSuggestion = -1;
+  suggestionsPanel.hidden = true;
+  suggestionsPanel.innerHTML = "";
+  input.setAttribute("aria-expanded", "false");
+}
+
+function sortRows(key) {
+  const current = state.sort;
+  const defaultDirection = ["ticker", "index", "earnings"].includes(key) ? "asc" : "desc";
+  const direction = current?.key === key
+    ? current.direction === "asc" ? "desc" : "asc"
+    : defaultDirection;
+
+  state.sort = { key, direction };
+  state.order.sort((a, b) => compareRows(a, b, key, direction));
+  persist();
+  render();
+  showToast(`Sorted ${sortLabel(key)} ${direction === "asc" ? "ascending" : "descending"}.`);
+}
+
+function compareRows(aTicker, bTicker, key, direction) {
+  const a = sortableValue(state.rows.get(aTicker), key);
+  const b = sortableValue(state.rows.get(bTicker), key);
+  const multiplier = direction === "asc" ? 1 : -1;
+  const aMissing = a === null || a === undefined || a === "";
+  const bMissing = b === null || b === undefined || b === "";
+
+  if (aMissing && bMissing) return aTicker.localeCompare(bTicker);
+  if (aMissing) return 1;
+  if (bMissing) return -1;
+  if (typeof a === "number" && typeof b === "number") return (a - b) * multiplier;
+  return String(a).localeCompare(String(b), undefined, { numeric: true }) * multiplier;
+}
+
+function sortableValue(row, key) {
+  const data = row?.data;
+  const indicators = data?.indicators;
+  if (key === "ticker") return row?.ticker || "";
+  if (!data) return null;
+
+  return {
+    index: data.index,
+    price: data.price,
+    rsi: indicators?.rsi,
+    macd: indicators?.macd?.line,
+    rvol: indicators?.rvol,
+    vwap: indicators?.vwap,
+    cr: data.fundamentals?.currentRatio,
+    support: indicators?.support?.[0],
+    ma20: indicators?.ma20,
+    earnings: data.earnings?.date || data.earnings?.label
+  }[key] ?? null;
+}
+
+function moveTicker(sourceTicker, targetTicker, insertAfter) {
+  const nextOrder = state.order.filter((ticker) => ticker !== sourceTicker);
+  const targetIndex = nextOrder.indexOf(targetTicker);
+  if (targetIndex === -1) return;
+
+  nextOrder.splice(targetIndex + (insertAfter ? 1 : 0), 0, sourceTicker);
+  state.order = nextOrder;
+  state.sort = null;
+  persist();
+  render();
+  showToast(`${sourceTicker} moved.`);
+}
+
+function clearDragMarkers() {
+  body.querySelectorAll(".dragging, .drag-over").forEach((row) => {
+    row.classList.remove("dragging", "drag-over");
+  });
+}
+
+function sortLabel(key) {
+  return {
+    ticker: "ticker",
+    index: "index",
+    price: "price",
+    rsi: "RSI",
+    macd: "MACD",
+    rvol: "RVOL",
+    vwap: "VWAP",
+    cr: "Current Ratio",
+    support: "support",
+    ma20: "moving average",
+    earnings: "earnings"
+  }[key] || key;
+}
+
+function updateSortHeaders() {
+  tableHead.querySelectorAll("th[aria-sort]").forEach((th) => {
+    const button = th.querySelector("button[data-sort]");
+    const icon = button?.querySelector("[data-lucide]");
+    const active = button && state.sort?.key === button.dataset.sort;
+    th.setAttribute("aria-sort", active ? state.sort.direction === "asc" ? "ascending" : "descending" : "none");
+    button?.classList.toggle("active", Boolean(active));
+    if (icon) {
+      icon.setAttribute("data-lucide", active ? state.sort.direction === "asc" ? "arrow-up" : "arrow-down" : "chevrons-up-down");
+    }
+  });
+  refreshIcons();
+}
+
+function refreshAll() {
+  if (!state.order.length) {
+    showToast("No tickers to refresh.");
+    return;
+  }
+  state.order.forEach((ticker) => loadTicker(ticker, { silent: true }));
+  showToast("Refreshing table.");
+}
+
+function syncAutoRefresh() {
+  window.clearInterval(state.timer);
+  state.timer = null;
+  if (autoRefreshToggle.checked) {
+    state.timer = window.setInterval(() => {
+      if (state.order.length) refreshAll();
+    }, REFRESH_MS);
+  }
+}
+
+function render() {
+  tickerCount.textContent = String(state.order.length);
+  updateMeta();
+
+  if (!state.order.length) {
+    body.innerHTML = `<tr class="empty-row"><td colspan="12">Add a ticker to begin.</td></tr>`;
+    refreshIcons();
+    updateSortHeaders();
+    return;
+  }
+
+  body.innerHTML = state.order.map((ticker) => renderRow(state.rows.get(ticker))).join("");
+  refreshIcons();
+  updateSortHeaders();
+}
+
+function renderRow(row) {
+  if (!row || row.status === "loading") {
+    const ticker = row?.ticker || "";
+    return `
+      <tr data-ticker="${escapeAttr(ticker)}" draggable="true">
+        <td class="ticker-cell" data-label="Ticker">${tickerBadge(ticker, "Loading")}</td>
+        <td colspan="10" data-label="Status"><span class="loading-dot"></span> <span class="subtle">Fetching live market data</span></td>
+        <td class="actions-cell" data-label="Actions">${actionButtons(ticker, true)}</td>
+      </tr>
+    `;
+  }
+
+  if (row.status === "error") {
+    return `
+      <tr class="error-row" data-ticker="${escapeAttr(row.ticker)}" draggable="true">
+        <td class="ticker-cell" data-label="Ticker">${tickerBadge(row.ticker, "Error")}</td>
+        <td colspan="10" data-label="Status"><span class="error-text">${escapeHtml(row.error)}</span></td>
+        <td class="actions-cell" data-label="Actions">${actionButtons(row.ticker, false)}</td>
+      </tr>
+    `;
+  }
+
+  const data = row.data;
+  const indicators = data.indicators;
+  const changeClass = data.dayChange >= 0 ? "positive" : "negative";
+  const changePrefix = data.dayChange > 0 ? "+" : "";
+  const price = money(data.price, data.currency);
+  const support = indicators.support?.length
+    ? indicators.support.slice(0, 3).map((value, index) => `S${index + 1} ${money(value, data.currency)}`).join("<br>")
+    : "Unavailable";
+
+  return `
+    <tr data-ticker="${escapeAttr(data.ticker)}" draggable="true">
+      <td class="ticker-cell" data-label="Ticker">${tickerBadge(data.ticker, data.name)}</td>
+      <td data-label="Index / Type">
+        <strong>${escapeHtml(data.index)}</strong>
+        <span class="ticker-name">${escapeHtml(data.marketState)}</span>
+      </td>
+      <td data-label="Price">
+        <span class="price mono">${price}</span>
+        <span class="change ${changeClass} mono">${changePrefix}${number(data.dayChange)} (${changePrefix}${number(data.dayChangePercent)}%)</span>
+      </td>
+      <td data-label="RSI">${rsiPill(indicators.rsi)}</td>
+      <td data-label="MACD">
+        <span class="mono">${number(indicators.macd.line)}</span>
+        <span class="ticker-name">Sig ${number(indicators.macd.signal)} / Hist ${number(indicators.macd.histogram)}</span>
+      </td>
+      <td data-label="RVOL">${rvolPill(indicators.rvol)}</td>
+      <td class="mono" data-label="VWAP">${money(indicators.vwap, data.currency)}</td>
+      <td data-label="CR">${currentRatioCell(data.fundamentals)}</td>
+      <td class="mono" data-label="Support">${support}</td>
+      <td class="mono" data-label="Moving Avg">
+        20 ${money(indicators.ma20, data.currency)}<br>
+        50 ${money(indicators.ma50, data.currency)}<br>
+        200 ${money(indicators.ma200, data.currency)}
+      </td>
+      <td data-label="Earnings">${earningsCell(data.earnings)}</td>
+      <td class="actions-cell" data-label="Actions">${actionButtons(data.ticker, false)}</td>
+    </tr>
+  `;
+}
+
+function tickerBadge(ticker, name) {
+  return `
+    <div class="ticker-symbol">
+      <span class="drag-handle" title="Move row">
+        <i data-lucide="grip-vertical" aria-hidden="true"></i>
+      </span>
+      <span class="ticker-badge">${escapeHtml(ticker.slice(0, 5))}</span>
+      <div>
+        <strong>${escapeHtml(ticker)}</strong>
+        <span class="ticker-name">${escapeHtml(name || ticker)}</span>
+      </div>
+    </div>
+  `;
+}
+
+function actionButtons(ticker, disabled) {
+  return `
+    <div class="row-actions">
+      <button class="icon-button" type="button" data-action="refresh" data-ticker="${escapeAttr(ticker)}" title="Refresh ${escapeAttr(ticker)}" ${disabled ? "disabled" : ""}>
+        <i data-lucide="rotate-cw" aria-hidden="true"></i>
+        <span class="sr-only">Refresh</span>
+      </button>
+      <button class="icon-button" type="button" data-action="remove" data-ticker="${escapeAttr(ticker)}" title="Remove ${escapeAttr(ticker)}">
+        <i data-lucide="x" aria-hidden="true"></i>
+        <span class="sr-only">Remove</span>
+      </button>
+    </div>
+  `;
+}
+
+function rsiPill(value) {
+  if (!Number.isFinite(value)) return `<span class="pill neutral">N/A</span>`;
+  const className = value >= 70 ? "hot" : value <= 30 ? "cool" : "neutral";
+  return `
+    <span class="pill ${className}">${number(value)}</span>
+    <span class="ticker-name">${value >= 70 ? "Overbought" : value <= 30 ? "Oversold" : "Neutral"}</span>
+  `;
+}
+
+function rvolPill(value) {
+  if (!Number.isFinite(value)) return `<span class="pill neutral">N/A</span>`;
+  const className = value >= 1.5 ? "watch" : value >= 1 ? "neutral" : "cool";
+  return `<span class="pill ${className} mono">${number(value)}x</span>`;
+}
+
+function currentRatioCell(fundamentals) {
+  const value = fundamentals?.currentRatio;
+  if (!Number.isFinite(value)) return `<span class="pill neutral">N/A</span>`;
+  const detail = fundamentals.asOf ? `As of ${formatDate(fundamentals.asOf)}` : fundamentals.source || "Current Ratio";
+  return `
+    <span class="pill neutral mono">${ratio(value)}</span>
+    <span class="ticker-name">${escapeHtml(detail)}</span>
+  `;
+}
+
+function earningsCell(earnings) {
+  if (!earnings || earnings.label === "Unavailable") {
+    return `<strong>Unavailable</strong><span class="ticker-name">No earnings data</span>`;
+  }
+  if (earnings.label === "N/A") {
+    return `<strong>N/A</strong><span class="ticker-name">${escapeHtml(earnings.detail || "Fund")}</span>`;
+  }
+
+  if (earnings.last || earnings.next) {
+    return `
+      <div class="earnings-stack">
+        ${earningsLine(earnings.last)}
+        ${earningsLine(earnings.next)}
+      </div>
+    `;
+  }
+
+  return `
+    <strong>${escapeHtml(earnings.label)} ${formatDate(earnings.date)}</strong>
+    <span class="ticker-name">${escapeHtml(earnings.detail || "")}</span>
+  `;
+}
+
+function earningsLine(item) {
+  if (!item) return "";
+  const date = item.date ? ` ${formatDate(item.date)}` : "";
+  return `
+    <div class="earnings-line">
+      <strong>${escapeHtml(item.label || "Earnings")}${date}</strong>
+      <span class="ticker-name">${escapeHtml(item.detail || "")}</span>
+    </div>
+  `;
+}
+
+function updateMeta() {
+  const readyRows = state.order
+    .map((ticker) => state.rows.get(ticker))
+    .filter((row) => row?.refreshedAt);
+  const latest = readyRows
+    .map((row) => row.refreshedAt)
+    .sort((a, b) => b - a)[0];
+
+  lastUpdated.textContent = latest ? timeFormatter.format(latest) : "Never";
+  sessionMeta.textContent = state.order.length
+    ? `${state.order.length} ticker${state.order.length === 1 ? "" : "s"} tracked`
+    : "Live market analysis";
+}
+
+function persist() {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(state.order));
+}
+
+function normalizeTicker(value) {
+  return String(value || "")
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, "")
+    .replace(/\./g, "-")
+    .replace(/[^A-Z0-9^=-]/g, "");
+}
+
+function money(value, currency = "USD") {
+  if (!Number.isFinite(value)) return "N/A";
+  try {
+    return new Intl.NumberFormat("en-US", {
+      style: "currency",
+      currency,
+      maximumFractionDigits: value >= 1000 ? 0 : 2
+    }).format(value);
+  } catch {
+    return `${currency} ${compactFormatter.format(value)}`;
+  }
+}
+
+function number(value) {
+  if (!Number.isFinite(value)) return "N/A";
+  return numberFormatter.format(value);
+}
+
+function ratio(value) {
+  if (!Number.isFinite(value)) return "N/A";
+  return ratioFormatter.format(value);
+}
+
+function formatDate(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return dateFormatter.format(date);
+}
+
+function showToast(message) {
+  toast.textContent = message;
+  toast.classList.add("show");
+  window.clearTimeout(showToast.timer);
+  showToast.timer = window.setTimeout(() => toast.classList.remove("show"), 2600);
+}
+
+function refreshIcons() {
+  if (window.lucide) {
+    window.lucide.createIcons();
+  }
+}
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#039;");
+}
+
+function escapeAttr(value) {
+  return escapeHtml(value);
+}

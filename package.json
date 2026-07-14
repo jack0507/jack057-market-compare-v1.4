@@ -1,0 +1,9 @@
+{
+  "name": "finance-comparison-v1-4",
+  "version": "1.4.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.js"
+  }
+}

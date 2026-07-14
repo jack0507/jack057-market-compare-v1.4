@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Market Compare</title>
+    <link rel="stylesheet" href="./styles.css">
+    <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js" defer></script>
+    <script src="./app.js" defer></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <div class="mark">MC</div>
+        <div>
+          <h1>Market Compare</h1>
+          <p id="sessionMeta">Live market analysis</p>
+        </div>
+      </div>
+
+      <form class="search" id="tickerForm" autocomplete="off">
+        <label class="sr-only" for="tickerInput">Ticker</label>
+        <input id="tickerInput" name="ticker" type="search" placeholder="AAPL, SPY, VTI" spellcheck="false" aria-autocomplete="list" aria-controls="tickerSuggestions" aria-expanded="false">
+        <button class="primary" type="submit">
+          <i data-lucide="plus" aria-hidden="true"></i>
+          <span>Add</span>
+        </button>
+        <div class="suggestions" id="tickerSuggestions" role="listbox" hidden></div>
+      </form>
+
+      <div class="actions">
+        <button class="ghost" id="refreshAllButton" type="button" title="Refresh all tickers">
+          <i data-lucide="refresh-cw" aria-hidden="true"></i>
+          <span>Refresh</span>
+        </button>
+        <button class="ghost" id="clearButton" type="button" title="Clear table">
+          <i data-lucide="trash-2" aria-hidden="true"></i>
+          <span>Clear</span>
+        </button>
+        <label class="switch" title="Auto refresh">
+          <input id="autoRefreshToggle" type="checkbox" checked>
+          <span></span>
+          <em>Live</em>
+        </label>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <section class="status-strip" aria-live="polite">
+        <div>
+          <span class="label">Rows</span>
+          <strong id="tickerCount">0</strong>
+        </div>
+        <div>
+          <span class="label">Source</span>
+          <strong>Finviz</strong>
+        </div>
+        <div>
+          <span class="label">Updated</span>
+          <strong id="lastUpdated">Never</strong>
+        </div>
+        <div>
+          <span class="label">Cadence</span>
+          <strong>60 sec</strong>
+        </div>
+      </section>
+
+      <section class="table-shell" aria-label="Ticker comparison table">
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th aria-sort="none">
+                  <button class="sort-button" type="button" data-sort="ticker" title="Sort ticker">
+                    <span>Ticker</span>
+                    <i data-lucide="chevrons-up-down" aria-hidden="true"></i>
+                  </button>
+                </th>
+                <th aria-sort="none">
+                  <button class="sort-button" type="button" data-sort="index" title="Sort index">
+                    <span>Index / Type</span>
+                    <i data-lucide="chevrons-up-down" aria-hidden="true"></i>
+                  </button>
+                </th>
+                <th aria-sort="none">
+                  <button class="sort-button" type="button" data-sort="price" title="Sort price">
+                    <span>Price</span>
+                    <i data-lucide="chevrons-up-down" aria-hidden="true"></i>
+                  </button>
+                </th>
+                <th aria-sort="none">
+                  <button class="sort-button" type="button" data-sort="rsi" title="Sort RSI">
+                    <span>RSI</span>
+                    <i data-lucide="chevrons-up-down" aria-hidden="true"></i>
+                  </button>
+                </th>
+                <th aria-sort="none">
+                  <button class="sort-button" type="button" data-sort="macd" title="Sort MACD">
+                    <span>MACD</span>
+                    <i data-lucide="chevrons-up-down" aria-hidden="true"></i>
+                  </button>
+                </th>
+                <th aria-sort="none">
+                  <button class="sort-button" type="button" data-sort="rvol" title="Sort RVOL">
+                    <span>RVOL</span>
+                    <i data-lucide="chevrons-up-down" aria-hidden="true"></i>
+                  </button>
+                </th>
+                <th aria-sort="none">
+                  <button class="sort-button" type="button" data-sort="vwap" title="Sort VWAP">
+                    <span>VWAP</span>
+                    <i data-lucide="chevrons-up-down" aria-hidden="true"></i>
+                  </button>
+                </th>
+                <th aria-sort="none">
+                  <button class="sort-button" type="button" data-sort="cr" title="Sort CR Current Ratio">
+                    <span>CR</span>
+                    <i data-lucide="chevrons-up-down" aria-hidden="true"></i>
+                  </button>
+                </th>
+                <th aria-sort="none">
+                  <button class="sort-button" type="button" data-sort="support" title="Sort support">
+                    <span>Support</span>
+                    <i data-lucide="chevrons-up-down" aria-hidden="true"></i>
+                  </button>
+                </th>
+                <th aria-sort="none">
+                  <button class="sort-button" type="button" data-sort="ma20" title="Sort moving averages">
+                    <span>Moving Averages</span>
+                    <i data-lucide="chevrons-up-down" aria-hidden="true"></i>
+                  </button>
+                </th>
+                <th aria-sort="none">
+                  <button class="sort-button" type="button" data-sort="earnings" title="Sort earnings">
+                    <span>Earnings</span>
+                    <i data-lucide="chevrons-up-down" aria-hidden="true"></i>
+                  </button>
+                </th>
+                <th class="actions-col">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="comparisonBody">
+              <tr class="empty-row">
+                <td colspan="12">Add a ticker to begin.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  </body>
+</html>
