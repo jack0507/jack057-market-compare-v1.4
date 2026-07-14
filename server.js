@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const PUBLIC_DIR = path.join(__dirname, "public");
 const PORT = Number(process.env.PORT || 4174);
 const CACHE_TTL_MS = 20_000;
 const SEARCH_CACHE_TTL_MS = 5 * 60_000;
@@ -812,8 +813,8 @@ async function fetchText(url, headers = {}) {
 
 async function serveStatic(pathname, res) {
   const safePath = pathname === "/" ? "/index.html" : pathname;
-  const filePath = path.normalize(path.join(__dirname, safePath));
-  if (!filePath.startsWith(__dirname)) {
+  const filePath = path.normalize(path.join(PUBLIC_DIR, safePath));
+  if (!filePath.startsWith(PUBLIC_DIR)) {
     return sendText(res, "Not found", 404);
   }
 
