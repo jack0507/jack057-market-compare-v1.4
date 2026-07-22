@@ -430,63 +430,63 @@ tbody tr.drag-over {
 
 th:nth-child(1),
 td:nth-child(1) {
-  width: 10.5%;
+  width: 18.3%;
 }
 
 th:nth-child(2),
 td:nth-child(2) {
-  width: 10.5%;
+  width: 15.2%;
 }
 
 th:nth-child(3),
 td:nth-child(3) {
-  width: 8.8%;
+  width: 6.2%;
 }
 
 th:nth-child(4),
 td:nth-child(4) {
-  width: 6.2%;
+  width: 8.4%;
 }
 
 th:nth-child(5),
 td:nth-child(5) {
-  width: 8.8%;
+  width: 5.8%;
 }
 
 th:nth-child(6),
 td:nth-child(6) {
-  width: 6.1%;
+  width: 7%;
 }
 
 th:nth-child(7),
 td:nth-child(7) {
-  width: 7.1%;
+  width: 6.5%;
 }
 
 th:nth-child(8),
 td:nth-child(8) {
-  width: 6.5%;
+  width: 8.6%;
 }
 
 th:nth-child(9),
 td:nth-child(9) {
-  width: 8.8%;
+  width: 8.7%;
 }
 
 th:nth-child(10),
 td:nth-child(10) {
-  width: 9%;
+  width: 9.5%;
 }
 
 th:nth-child(11),
 td:nth-child(11) {
-  width: 10.4%;
+  width: 5.8%;
 }
 
 .actions-col,
 td.actions-cell {
   text-align: right;
-  width: 7.3%;
+  width: 5.8%;
 }
 
 .ticker-cell {
@@ -549,6 +549,31 @@ td.actions-cell {
   white-space: nowrap;
 }
 
+.quote-cell {
+  min-width: 190px;
+}
+
+.quote-meta {
+  color: var(--muted);
+  display: grid;
+  font-size: 10.5px;
+  gap: 2px;
+  margin-top: 7px;
+}
+
+.quote-price-line {
+  align-items: baseline;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 7px;
+  margin-top: 8px;
+}
+
+.quote-price-line .change {
+  display: inline;
+  margin-top: 0;
+}
+
 .subtle {
   color: var(--muted);
   font-size: 11px;
@@ -577,6 +602,82 @@ td.actions-cell {
 .metric-stack {
   display: grid;
   gap: 4px;
+}
+
+.finviz-stack {
+  display: grid;
+  gap: 5px;
+  min-width: 148px;
+}
+
+.investment-score {
+  border-bottom: 1px solid var(--line);
+  display: grid;
+  gap: 2px;
+  padding-bottom: 6px;
+}
+
+.investment-score strong {
+  font-size: 18px;
+  line-height: 1;
+}
+
+.investment-score span {
+  font-size: 10.5px;
+  font-weight: 900;
+  line-height: 1.15;
+}
+
+.finviz-score-detail {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 800;
+}
+
+.finviz-metric {
+  align-items: baseline;
+  display: grid;
+  gap: 6px;
+  grid-template-columns: minmax(72px, 1fr) auto;
+}
+
+.finviz-label {
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 800;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.finviz-value {
+  font-size: 11px;
+  font-weight: 900;
+  text-align: right;
+}
+
+.rating-excellent {
+  color: #0b5f32;
+}
+
+.rating-good {
+  color: var(--green);
+}
+
+.rating-fair {
+  color: #8a6500;
+}
+
+.rating-weak {
+  color: #a65610;
+}
+
+.rating-poor {
+  color: var(--red);
+}
+
+.rating-neutral {
+  color: var(--charcoal);
 }
 
 .earnings-stack {
@@ -616,6 +717,81 @@ td.actions-cell {
 .pill.watch {
   background: #f6ead4;
   color: var(--amber);
+}
+
+.pill.rsi-strong-buy {
+  background: #cfeada;
+  color: #0b5f32;
+}
+
+.pill.rsi-good-entry {
+  background: #dff1e7;
+  color: var(--green);
+}
+
+.pill.rsi-neutral {
+  background: #fff0bf;
+  color: #7a5a00;
+}
+
+.pill.rsi-extended {
+  background: #f8dfc7;
+  color: #a65610;
+}
+
+.pill.rsi-overbought {
+  background: #f7d8d8;
+  color: var(--red);
+}
+
+.pill.rvol-exceptional {
+  background: #cfeada;
+  color: #0b5f32;
+}
+
+.pill.rvol-strong {
+  background: #dff1e7;
+  color: var(--green);
+}
+
+.pill.rvol-normal {
+  background: #fff0bf;
+  color: #7a5a00;
+}
+
+.pill.rvol-low {
+  background: #f8dfc7;
+  color: #a65610;
+}
+
+.pill.rvol-very-low {
+  background: #f7d8d8;
+  color: var(--red);
+}
+
+.pill.cr-excellent {
+  background: #cfeada;
+  color: #0b5f32;
+}
+
+.pill.cr-healthy {
+  background: #dff1e7;
+  color: var(--green);
+}
+
+.pill.cr-acceptable {
+  background: #fff0bf;
+  color: #7a5a00;
+}
+
+.pill.cr-weak {
+  background: #f8dfc7;
+  color: #a65610;
+}
+
+.pill.cr-risk {
+  background: #f7d8d8;
+  color: var(--red);
 }
 
 .mono {
@@ -799,6 +975,10 @@ td.actions-cell {
     grid-column: span 2;
   }
 
+  tbody td[data-label="Finviz"] {
+    grid-column: span 2;
+  }
+
   tbody td.actions-cell {
     align-items: flex-start;
     text-align: left;
@@ -854,6 +1034,7 @@ td.actions-cell {
   }
 
   tbody td.ticker-cell,
+  tbody td[data-label="Finviz"],
   tbody td[data-label="Earnings"],
   tbody td[data-label="CR"],
   tbody td.actions-cell {

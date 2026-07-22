@@ -13,6 +13,25 @@ const toast = document.querySelector("#toast");
 
 const STORAGE_KEY = "marketCompareTickers";
 const REFRESH_MS = 60_000;
+const TABLE_COLUMN_COUNT = 11;
+const RATING_POINTS = {
+  excellent: 100,
+  good: 80,
+  fair: 60,
+  weak: 40,
+  poor: 20
+};
+const INVESTMENT_WEIGHTS = {
+  peg: 20,
+  forwardPe: 10,
+  revenueGrowth: 15,
+  epsGrowth: 15,
+  roic: 10,
+  grossMargin: 10,
+  operatingMargin: 10,
+  debtEquity: 5,
+  currentRatio: 5
+};
 const state = {
   order: [],
   rows: new Map(),
@@ -426,6 +445,7 @@ function sortableValue(row, key) {
     price: data.price,
     rsi: indicators?.rsi,
     macd: indicators?.macd?.line,
+    finvizScore: investmentScoreForData(data).sortValue,
     rvol: indicators?.rvol,
     vwap: indicators?.vwap,
     cr: data.fundamentals?.currentRatio,
@@ -461,6 +481,7 @@ function sortLabel(key) {
     price: "price",
     rsi: "RSI",
     macd: "MACD",
+    finvizScore: "Investment Score",
     rvol: "RVOL",
     vwap: "VWAP",
     cr: "Current Ratio",
@@ -508,7 +529,7 @@ function render() {
   updateMeta();
 
   if (!state.order.length) {
-    body.innerHTML = `<tr class="empty-row"><td colspan="12">Add a ticker to begin.</td></tr>`;
+    body.innerHTML = `<tr class="empty-row"><td colspan="${TABLE_COLUMN_COUNT}">Add a ticker to begin.</td></tr>`;
     refreshIcons();
     updateSortHeaders();
     return;
@@ -525,7 +546,7 @@ function renderRow(row) {
     return `
       <tr data-ticker="${escapeAttr(ticker)}" draggable="true">
         <td class="ticker-cell" data-label="Ticker">${tickerBadge(ticker, "Loading")}</td>
-        <td colspan="10" data-label="Status"><span class="loading-dot"></span> <span class="subtle">Fetching live market data</span></td>
+        <td colspan="${TABLE_COLUMN_COUNT - 2}" data-label="Status"><span class="loading-dot"></span> <span class="subtle">Fetching live market data</span></td>
         <td class="actions-cell" data-label="Actions">${actionButtons(ticker, true)}</td>
       </tr>
     `;
@@ -535,7 +556,7 @@ function renderRow(row) {
     return `
       <tr class="error-row" data-ticker="${escapeAttr(row.ticker)}" draggable="true">
         <td class="ticker-cell" data-label="Ticker">${tickerBadge(row.ticker, "Error")}</td>
-        <td colspan="10" data-label="Status"><span class="error-text">${escapeHtml(row.error)}</span></td>
+        <td colspan="${TABLE_COLUMN_COUNT - 2}" data-label="Status"><span class="error-text" ${tooltipAttr(row.error)}>${escapeHtml(row.error)}</span></td>
         <td class="actions-cell" data-label="Actions">${actionButtons(row.ticker, false)}</td>
       </tr>
     `;
@@ -546,25 +567,30 @@ function renderRow(row) {
   const changeClass = data.dayChange >= 0 ? "positive" : "negative";
   const changePrefix = data.dayChange > 0 ? "+" : "";
   const price = money(data.price, data.currency);
+  const investmentScore = investmentScoreForData(data);
+  const finvizMetrics = investmentScore.metrics;
   const support = indicators.support?.length
     ? indicators.support.slice(0, 3).map((value, index) => `S${index + 1} ${money(value, data.currency)}`).join("<br>")
     : "Unavailable";
 
   return `
     <tr data-ticker="${escapeAttr(data.ticker)}" draggable="true">
-      <td class="ticker-cell" data-label="Ticker">${tickerBadge(data.ticker, data.name)}</td>
-      <td data-label="Index / Type">
-        <strong>${escapeHtml(data.index)}</strong>
-        <span class="ticker-name">${escapeHtml(data.marketState)}</span>
+      <td class="ticker-cell quote-cell" data-label="Ticker / Price">
+        ${tickerBadge(data.ticker, data.name)}
+        <div class="quote-meta">
+          <span ${tooltipAttr(data.index)}>${escapeHtml(data.index)}</span>
+          <span ${tooltipAttr(data.marketState)}>${escapeHtml(data.marketState)}</span>
+        </div>
+        <div class="quote-price-line">
+          <span class="price mono" ${tooltipAttr(price)}>${price}</span>
+          <span class="change ${changeClass} mono" ${tooltipAttr(`${changePrefix}${number(data.dayChange)} (${changePrefix}${number(data.dayChangePercent)}%)`)}>${changePrefix}${number(data.dayChange)} (${changePrefix}${number(data.dayChangePercent)}%)</span>
+        </div>
       </td>
-      <td data-label="Price">
-        <span class="price mono">${price}</span>
-        <span class="change ${changeClass} mono">${changePrefix}${number(data.dayChange)} (${changePrefix}${number(data.dayChangePercent)}%)</span>
-      </td>
+      <td data-label="Finviz">${finvizMetricsCell(investmentScore)}</td>
       <td data-label="RSI">${rsiPill(indicators.rsi)}</td>
       <td data-label="MACD">
-        <span class="mono">${number(indicators.macd.line)}</span>
-        <span class="ticker-name">Sig ${number(indicators.macd.signal)} / Hist ${number(indicators.macd.histogram)}</span>
+        <span class="mono" ${tooltipAttr(number(indicators.macd.line))}>${number(indicators.macd.line)}</span>
+        <span class="ticker-name" ${tooltipAttr(`Signal ${number(indicators.macd.signal)} / Histogram ${number(indicators.macd.histogram)}`)}>Sig ${number(indicators.macd.signal)} / Hist ${number(indicators.macd.histogram)}</span>
       </td>
       <td data-label="RVOL">${rvolPill(indicators.rvol)}</td>
       <td class="mono" data-label="VWAP">${money(indicators.vwap, data.currency)}</td>
@@ -589,8 +615,8 @@ function tickerBadge(ticker, name) {
       </span>
       <span class="ticker-badge">${escapeHtml(ticker.slice(0, 5))}</span>
       <div>
-        <strong>${escapeHtml(ticker)}</strong>
-        <span class="ticker-name">${escapeHtml(name || ticker)}</span>
+        <strong ${tooltipAttr(ticker)}>${escapeHtml(ticker)}</strong>
+        <span class="ticker-name" ${tooltipAttr(name || ticker)}>${escapeHtml(name || ticker)}</span>
       </div>
     </div>
   `;
@@ -613,35 +639,478 @@ function actionButtons(ticker, disabled) {
 
 function rsiPill(value) {
   if (!Number.isFinite(value)) return `<span class="pill neutral">N/A</span>`;
-  const className = value >= 70 ? "hot" : value <= 30 ? "cool" : "neutral";
+  const signal = rsiSignal(value);
   return `
-    <span class="pill ${className}">${number(value)}</span>
-    <span class="ticker-name">${value >= 70 ? "Overbought" : value <= 30 ? "Oversold" : "Neutral"}</span>
+    <span class="pill ${signal.className}" ${tooltipAttr(number(value))}>${number(value)}</span>
+    <span class="ticker-name" ${tooltipAttr(signal.label)}>${escapeHtml(signal.label)}</span>
   `;
+}
+
+function rsiSignal(value) {
+  if (value < 30) {
+    return {
+      className: "rsi-strong-buy",
+      label: "Oversold"
+    };
+  }
+
+  if (value <= 40) {
+    return {
+      className: "rsi-good-entry",
+      label: "Good Entry"
+    };
+  }
+
+  if (value <= 60) {
+    return {
+      className: "rsi-neutral",
+      label: "Neutral"
+    };
+  }
+
+  if (value <= 70) {
+    return {
+      className: "rsi-extended",
+      label: "Becoming Extended"
+    };
+  }
+
+  return {
+    className: "rsi-overbought",
+    label: "Overbought"
+  };
 }
 
 function rvolPill(value) {
   if (!Number.isFinite(value)) return `<span class="pill neutral">N/A</span>`;
-  const className = value >= 1.5 ? "watch" : value >= 1 ? "neutral" : "cool";
-  return `<span class="pill ${className} mono">${number(value)}x</span>`;
+  const signal = rvolSignal(value);
+  return `
+    <span class="pill ${signal.className} mono" ${tooltipAttr(`${number(value)}x`)}>${number(value)}x</span>
+    <span class="ticker-name" ${tooltipAttr(signal.label)}>${escapeHtml(signal.label)}</span>
+  `;
+}
+
+function rvolSignal(value) {
+  if (value > 2) {
+    return {
+      className: "rvol-exceptional",
+      label: "Exceptional Buying Interest"
+    };
+  }
+
+  if (value >= 1.5) {
+    return {
+      className: "rvol-strong",
+      label: "Strong Interest"
+    };
+  }
+
+  if (value >= 0.8) {
+    return {
+      className: "rvol-normal",
+      label: "Normal Activity"
+    };
+  }
+
+  if (value >= 0.5) {
+    return {
+      className: "rvol-low",
+      label: "Low Activity"
+    };
+  }
+
+  return {
+    className: "rvol-very-low",
+    label: "Very Low Interest"
+  };
+}
+
+function finvizMetricsForData(data) {
+  const snapshotMetrics = buildFinvizMetricsFromSnapshot(data?.fundamentals?.metrics || data?.finviz?.snapshot || {});
+  return {
+    ...snapshotMetrics,
+    ...(data?.finvizMetrics || {})
+  };
+}
+
+function buildFinvizMetricsFromSnapshot(snapshot) {
+  const salesQuarter = snapshotMetricFromSnapshot(snapshot, ["Sales Q/Q"], parseDisplayMetricPercent);
+  const salesFiveYear = snapshotMetricFromSnapshot(snapshot, ["Sales past 5Y"], parseDisplayMetricPercent);
+  const epsNextYear = snapshotMetricFromSnapshot(snapshot, ["EPS next Y"], parseDisplayMetricPercent);
+  const epsNextFiveYear = snapshotMetricFromSnapshot(snapshot, ["EPS next 5Y"], parseDisplayMetricPercent);
+  const epsQuarter = snapshotMetricFromSnapshot(snapshot, ["EPS Q/Q"], parseDisplayMetricPercent);
+  const epsThisYear = snapshotMetricFromSnapshot(snapshot, ["EPS this Y"], parseDisplayMetricPercent);
+  const operatingMargin = snapshotMetricFromSnapshot(snapshot, ["Oper. Margin"], parseDisplayMetricPercent);
+  const grossMargin = snapshotMetricFromSnapshot(snapshot, ["Gross Margin"], parseDisplayMetricPercent);
+  const roic = snapshotMetricFromSnapshot(snapshot, ["ROIC", "ROI"], parseDisplayMetricPercent);
+  const debtEquity = snapshotMetricFromSnapshot(snapshot, ["Debt/Eq"], parseDisplayMetricNumber);
+  const longTermDebtEquity = snapshotMetricFromSnapshot(snapshot, ["LT Debt/Eq"], parseDisplayMetricNumber);
+
+  return {
+    peg: snapshotMetricFromSnapshot(snapshot, ["PEG"], parseDisplayMetricNumber, { label: "PEG", kind: "low" }),
+    forwardPe: snapshotMetricFromSnapshot(snapshot, ["Forward P/E"], parseDisplayMetricNumber, { label: "Forward PE", kind: "valuation" }),
+    revenueGrowth: {
+      ...(salesQuarter.value !== null ? salesQuarter : salesFiveYear),
+      label: "Revenue Growth",
+      kind: "growth"
+    },
+    epsGrowth: {
+      ...(epsNextYear.value !== null ? epsNextYear : epsNextFiveYear.value !== null ? epsNextFiveYear : epsQuarter.value !== null ? epsQuarter : epsThisYear),
+      label: "EPS Growth",
+      kind: "growth"
+    },
+    roic: {
+      ...roic,
+      label: roic.source === "ROI" ? "ROIC/ROI" : "ROIC",
+      kind: "profitability"
+    },
+    grossMargin: {
+      ...grossMargin,
+      label: "Gross Margin",
+      kind: "margin"
+    },
+    operatingMargin: {
+      ...operatingMargin,
+      label: "Operating Margin",
+      kind: "margin"
+    },
+    debtEquity: {
+      ...(debtEquity.value !== null ? debtEquity : longTermDebtEquity),
+      label: "Debt/Eq",
+      kind: "debt"
+    }
+  };
+}
+
+function snapshotMetricFromSnapshot(snapshot, keys, parser, overrides = {}) {
+  for (const key of keys) {
+    const raw = snapshot?.[key];
+    const display = cleanMetricDisplay(raw);
+    const value = parser(raw);
+    if (value !== null) {
+      return {
+        label: overrides.label || key,
+        value,
+        display,
+        source: key,
+        kind: overrides.kind || "neutral"
+      };
+    }
+  }
+
+  return {
+    label: overrides.label || keys[0],
+    value: null,
+    display: null,
+    source: null,
+    kind: overrides.kind || "neutral"
+  };
+}
+
+function parseDisplayMetricNumber(value) {
+  const text = String(value || "").replace(/,/g, "").trim();
+  if (!text || text === "-") return null;
+
+  const match = text.match(/([-+]?\$?\d*\.?\d+)\s*([TtBbMmKk%])?/);
+  if (!match) return null;
+
+  const numeric = Number(match[1].replace("$", ""));
+  if (!Number.isFinite(numeric)) return null;
+
+  return numeric * ({
+    T: 1_000_000_000_000,
+    B: 1_000_000_000,
+    M: 1_000_000,
+    K: 1_000
+  }[String(match[2] || "").toUpperCase()] || 1);
+}
+
+function parseDisplayMetricPercent(value) {
+  const match = String(value || "").replace(/,/g, "").match(/([-+]?\d*\.?\d+)\s*%/);
+  return match ? Number(match[1]) : null;
+}
+
+function cleanMetricDisplay(value) {
+  const text = String(value || "").trim();
+  return text && text !== "-" ? text : null;
+}
+
+function investmentScoreForData(data) {
+  const metrics = finvizMetricsForData(data);
+  const rows = investmentMetricRows(metrics);
+  const currentRatioRating = currentRatioRatingForScore(data?.fundamentals?.currentRatio);
+  const scoreRows = [
+    ...rows,
+    {
+      key: "currentRatio",
+      metric: {
+        label: "Current Ratio",
+        value: data?.fundamentals?.currentRatio,
+        display: ratio(data?.fundamentals?.currentRatio)
+      },
+      rating: currentRatioRating,
+      weight: INVESTMENT_WEIGHTS.currentRatio,
+      scoreOnly: true
+    }
+  ].filter((row) => Number.isFinite(row.metric?.value) && row.rating);
+  const totalWeight = scoreRows.reduce((sum, row) => sum + row.weight, 0);
+  const weightedTotal = scoreRows.reduce((sum, row) => sum + row.rating.points * row.weight, 0);
+  const score = totalWeight ? Math.round(weightedTotal / totalWeight) : null;
+  const rating = investmentScoreRating(score);
+
+  return {
+    metrics,
+    rows,
+    score,
+    rating,
+    coverage: totalWeight,
+    sortValue: Number.isFinite(score) ? score : -1
+  };
+}
+
+function investmentMetricRows(metrics) {
+  return [
+    metricRow("peg", metrics?.peg, INVESTMENT_WEIGHTS.peg, pegRating(metrics?.peg?.value)),
+    metricRow("forwardPe", metrics?.forwardPe, INVESTMENT_WEIGHTS.forwardPe, forwardPeRating(metrics?.forwardPe?.value, metrics?.peg?.value)),
+    metricRow("revenueGrowth", metrics?.revenueGrowth, INVESTMENT_WEIGHTS.revenueGrowth, revenueGrowthRating(metrics?.revenueGrowth?.value)),
+    metricRow("epsGrowth", metrics?.epsGrowth, INVESTMENT_WEIGHTS.epsGrowth, epsGrowthRating(metrics?.epsGrowth?.value)),
+    metricRow("roic", metrics?.roic, INVESTMENT_WEIGHTS.roic, roicRating(metrics?.roic?.value)),
+    metricRow("grossMargin", metrics?.grossMargin, INVESTMENT_WEIGHTS.grossMargin, grossMarginRating(metrics?.grossMargin?.value)),
+    metricRow("operatingMargin", metrics?.operatingMargin, INVESTMENT_WEIGHTS.operatingMargin, operatingMarginRating(metrics?.operatingMargin?.value)),
+    metricRow("debtEquity", metrics?.debtEquity, INVESTMENT_WEIGHTS.debtEquity, debtEquityRating(metrics?.debtEquity?.value))
+  ];
+}
+
+function metricRow(key, metric, weight, rating) {
+  return {
+    key,
+    metric,
+    rating,
+    weight
+  };
+}
+
+function finvizMetricsCell(investmentScore) {
+  const rows = investmentScore.rows || [];
+
+  if (!rows.some((row) => row.metric?.display || Number.isFinite(row.metric?.value))) {
+    return `<span class="ticker-name">Unavailable</span>`;
+  }
+
+  return `
+    <div class="finviz-stack">
+      <div class="investment-score ${investmentScore.rating.className}" ${tooltipAttr(`Investment Score: ${Number.isFinite(investmentScore.score) ? investmentScore.score : "N/A"} - ${investmentScore.rating.label}`)}>
+        <strong>${Number.isFinite(investmentScore.score) ? investmentScore.score : "N/A"}</strong>
+        <span ${tooltipAttr(investmentScore.rating.label)}>${escapeHtml(investmentScore.rating.label)}</span>
+      </div>
+      <span class="finviz-score-detail" ${tooltipAttr(`Quality score based on ${Math.round(investmentScore.coverage || 0)}% available weighted data`)}>Quality score · ${Math.round(investmentScore.coverage || 0)}% data</span>
+      ${rows.map((row) => finvizMetricLine(row)).join("")}
+    </div>
+  `;
+}
+
+function finvizMetricLine(row) {
+  const metric = row.metric || {};
+  const label = metric.label || "Metric";
+  const value = metric.display || (Number.isFinite(metric.value) ? number(metric.value) : "N/A");
+  const rating = row.rating || neutralRating("N/A");
+  const detail = [
+    `${label}: ${value}`,
+    rating.label,
+    metric.source ? `Source: ${metric.source}` : ""
+  ].filter(Boolean).join(" · ");
+  return `
+    <div class="finviz-metric" ${tooltipAttr(detail)}>
+      <span class="finviz-label" ${tooltipAttr(label)}>${escapeHtml(label)}</span>
+      <span class="finviz-value ${rating.className} mono" ${tooltipAttr(`${label}: ${value} - ${rating.label}`)}>${escapeHtml(value)}</span>
+    </div>
+  `;
+}
+
+function investmentScoreRating(score) {
+  if (!Number.isFinite(score)) return neutralRating("Insufficient data");
+  if (score >= 90) return makeRating("excellent", "Strong Buy Candidate");
+  if (score >= 80) return makeRating("good", "High Quality");
+  if (score >= 70) return makeRating("fair", "Good");
+  if (score >= 60) return makeRating("weak", "Watchlist");
+  return makeRating("poor", "Avoid / Needs Further Research");
+}
+
+function pegRating(value) {
+  if (!Number.isFinite(value)) return null;
+  if (value < 0.5) return makeRating("excellent");
+  if (value <= 0.8) return makeRating("good");
+  if (value <= 1.2) return makeRating("fair");
+  if (value <= 2) return makeRating("weak");
+  return makeRating("poor");
+}
+
+function forwardPeRating(value, peg) {
+  if (!Number.isFinite(value)) return null;
+  const base = value < 15
+    ? makeRating("excellent")
+    : value <= 22
+      ? makeRating("good")
+      : value <= 30
+        ? makeRating("fair")
+        : value <= 40
+          ? makeRating("weak")
+          : makeRating("poor");
+
+  if (Number.isFinite(peg) && peg < 0.6 && base.points < RATING_POINTS.good) {
+    return makeRating("good", "Good - PEG exception");
+  }
+
+  return base;
+}
+
+function revenueGrowthRating(value) {
+  if (!Number.isFinite(value)) return null;
+  if (value > 25) return makeRating("excellent");
+  if (value >= 15) return makeRating("good");
+  if (value >= 8) return makeRating("fair");
+  if (value >= 0) return makeRating("weak");
+  return makeRating("poor");
+}
+
+function epsGrowthRating(value) {
+  if (!Number.isFinite(value)) return null;
+  if (value > 30) return makeRating("excellent");
+  if (value >= 20) return makeRating("good");
+  if (value >= 10) return makeRating("fair");
+  if (value >= 0) return makeRating("weak");
+  return makeRating("poor");
+}
+
+function roicRating(value) {
+  if (!Number.isFinite(value)) return null;
+  if (value > 30) return makeRating("excellent");
+  if (value >= 20) return makeRating("good");
+  if (value >= 10) return makeRating("fair");
+  if (value >= 5) return makeRating("weak");
+  return makeRating("poor");
+}
+
+function grossMarginRating(value) {
+  if (!Number.isFinite(value)) return null;
+  if (value > 60) return makeRating("excellent");
+  if (value >= 45) return makeRating("good");
+  if (value >= 30) return makeRating("fair");
+  if (value >= 15) return makeRating("weak");
+  return makeRating("poor");
+}
+
+function operatingMarginRating(value) {
+  if (!Number.isFinite(value)) return null;
+  if (value > 30) return makeRating("excellent");
+  if (value >= 20) return makeRating("good");
+  if (value >= 10) return makeRating("fair");
+  if (value >= 5) return makeRating("weak");
+  return makeRating("poor");
+}
+
+function debtEquityRating(value) {
+  if (!Number.isFinite(value)) return null;
+  if (value < 0.2) return makeRating("excellent");
+  if (value <= 0.5) return makeRating("good");
+  if (value <= 1) return makeRating("fair");
+  if (value <= 2) return makeRating("weak");
+  return makeRating("poor");
+}
+
+function currentRatioRatingForScore(value) {
+  if (!Number.isFinite(value)) return null;
+  if (value > 4) return makeRating("fair");
+  if (value >= 1.5 && value <= 3) return makeRating("excellent");
+  if ((value >= 1.2 && value < 1.5) || (value > 3 && value <= 4)) return makeRating("good");
+  if (value >= 1) return makeRating("fair");
+  if (value >= 0.8) return makeRating("weak");
+  return makeRating("poor");
+}
+
+function makeRating(level, label = titleCaseRating(level)) {
+  return {
+    level,
+    label,
+    className: `rating-${level}`,
+    points: RATING_POINTS[level] ?? 0
+  };
+}
+
+function neutralRating(label = "Neutral") {
+  return {
+    level: "neutral",
+    label,
+    className: "rating-neutral",
+    points: 0
+  };
+}
+
+function titleCaseRating(value) {
+  return String(value || "")
+    .replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
 
 function currentRatioCell(fundamentals) {
   const value = fundamentals?.currentRatio;
   if (!Number.isFinite(value)) return `<span class="pill neutral">N/A</span>`;
+  const signal = currentRatioSignal(value);
   const detail = fundamentals.asOf ? `As of ${formatDate(fundamentals.asOf)}` : fundamentals.source || "Current Ratio";
   return `
-    <span class="pill neutral mono">${ratio(value)}</span>
-    <span class="ticker-name">${escapeHtml(detail)}</span>
+    <span class="pill ${signal.className} mono" ${tooltipAttr(`Current Ratio: ${ratio(value)}`)}>${ratio(value)}</span>
+    <span class="ticker-name" ${tooltipAttr(signal.label)}>${escapeHtml(signal.label)}</span>
+    <span class="ticker-name" ${tooltipAttr(detail)}>${escapeHtml(detail)}</span>
   `;
+}
+
+function currentRatioSignal(value) {
+  if (value > 4) {
+    return {
+      className: "cr-acceptable",
+      label: "May indicate inefficient capital allocation"
+    };
+  }
+
+  if (value >= 1.5 && value <= 3) {
+    return {
+      className: "cr-excellent",
+      label: "Excellent"
+    };
+  }
+
+  if ((value >= 1.2 && value < 1.5) || (value > 3 && value <= 4)) {
+    return {
+      className: "cr-healthy",
+      label: value > 3 ? "Healthy, slightly elevated" : "Healthy"
+    };
+  }
+
+  if (value >= 1 && value < 1.2) {
+    return {
+      className: "cr-acceptable",
+      label: "Acceptable"
+    };
+  }
+
+  if (value >= 0.8 && value < 1) {
+    return {
+      className: "cr-weak",
+      label: "Weak Liquidity"
+    };
+  }
+
+  return {
+    className: "cr-risk",
+    label: "High Liquidity Risk"
+  };
 }
 
 function earningsCell(earnings) {
   if (!earnings || earnings.label === "Unavailable") {
-    return `<strong>Unavailable</strong><span class="ticker-name">No earnings data</span>`;
+    return `<strong title="Unavailable">Unavailable</strong><span class="ticker-name" title="No earnings data">No earnings data</span>`;
   }
   if (earnings.label === "N/A") {
-    return `<strong>N/A</strong><span class="ticker-name">${escapeHtml(earnings.detail || "Fund")}</span>`;
+    return `<strong title="N/A">N/A</strong><span class="ticker-name" ${tooltipAttr(earnings.detail || "Fund")}>${escapeHtml(earnings.detail || "Fund")}</span>`;
   }
 
   if (earnings.last || earnings.next) {
@@ -654,8 +1123,8 @@ function earningsCell(earnings) {
   }
 
   return `
-    <strong>${escapeHtml(earnings.label)} ${formatDate(earnings.date)}</strong>
-    <span class="ticker-name">${escapeHtml(earnings.detail || "")}</span>
+    <strong ${tooltipAttr(`${earnings.label} ${formatDate(earnings.date)}`)}>${escapeHtml(earnings.label)} ${formatDate(earnings.date)}</strong>
+    <span class="ticker-name" ${tooltipAttr(earnings.detail || "")}>${escapeHtml(earnings.detail || "")}</span>
   `;
 }
 
@@ -664,8 +1133,8 @@ function earningsLine(item) {
   const date = item.date ? ` ${formatDate(item.date)}` : "";
   return `
     <div class="earnings-line">
-      <strong>${escapeHtml(item.label || "Earnings")}${date}</strong>
-      <span class="ticker-name">${escapeHtml(item.detail || "")}</span>
+      <strong ${tooltipAttr(`${item.label || "Earnings"}${date}`)}>${escapeHtml(item.label || "Earnings")}${date}</strong>
+      <span class="ticker-name" ${tooltipAttr(item.detail || "")}>${escapeHtml(item.detail || "")}</span>
     </div>
   `;
 }
@@ -751,4 +1220,9 @@ function escapeHtml(value) {
 
 function escapeAttr(value) {
   return escapeHtml(value);
+}
+
+function tooltipAttr(value) {
+  const text = String(value ?? "").trim();
+  return text ? `title="${escapeAttr(text)}"` : "";
 }

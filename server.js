@@ -236,6 +236,7 @@ async function analyzeTicker(ticker) {
   const vwap = rollingVwap(history, 20);
   const supports = supportLevels(lows);
   const currentRatio = parseMetricNumber(snapshot["Current Ratio"]);
+  const finvizMetrics = buildFinvizMetrics(snapshot);
   const exchange = finviz.exchange || "Finviz";
   const category = finviz.categories.find((item) => item !== exchange && item !== "USA") || "Equity";
   const quoteType = finviz.categories.some((item) => isFundLike(item)) ? "ETF" : category;
@@ -273,6 +274,7 @@ async function analyzeTicker(ticker) {
       ma200
     },
     fundamentals,
+    finvizMetrics,
     earnings,
     sparkline: history.slice(-80).map((bar) => ({
       date: bar.date,
@@ -330,6 +332,85 @@ function parseFinvizSnapshot(html) {
   }
 
   return metrics;
+}
+
+function buildFinvizMetrics(snapshot) {
+  const salesQuarter = snapshotMetric(snapshot, ["Sales Q/Q"], parseMetricPercent);
+  const salesFiveYear = snapshotMetric(snapshot, ["Sales past 5Y"], parseMetricPercent);
+  const epsNextYear = snapshotMetric(snapshot, ["EPS next Y"], parseMetricPercent);
+  const epsNextFiveYear = snapshotMetric(snapshot, ["EPS next 5Y"], parseMetricPercent);
+  const epsQuarter = snapshotMetric(snapshot, ["EPS Q/Q"], parseMetricPercent);
+  const epsThisYear = snapshotMetric(snapshot, ["EPS this Y"], parseMetricPercent);
+  const operatingMargin = snapshotMetric(snapshot, ["Oper. Margin"], parseMetricPercent);
+  const grossMargin = snapshotMetric(snapshot, ["Gross Margin"], parseMetricPercent);
+  const roic = snapshotMetric(snapshot, ["ROIC", "ROI"], parseMetricPercent);
+  const debtEquity = snapshotMetric(snapshot, ["Debt/Eq"], parseMetricNumber);
+  const longTermDebtEquity = snapshotMetric(snapshot, ["LT Debt/Eq"], parseMetricNumber);
+
+  return {
+    peg: snapshotMetric(snapshot, ["PEG"], parseMetricNumber, { label: "PEG", kind: "low" }),
+    forwardPe: snapshotMetric(snapshot, ["Forward P/E"], parseMetricNumber, { label: "Forward PE", kind: "valuation" }),
+    revenueGrowth: {
+      ...(salesQuarter.value !== null ? salesQuarter : salesFiveYear),
+      label: "Revenue Growth",
+      kind: "growth"
+    },
+    epsGrowth: {
+      ...(epsNextYear.value !== null ? epsNextYear : epsNextFiveYear.value !== null ? epsNextFiveYear : epsQuarter.value !== null ? epsQuarter : epsThisYear),
+      label: "EPS Growth",
+      kind: "growth"
+    },
+    roic: {
+      ...roic,
+      label: roic.source === "ROI" ? "ROIC/ROI" : "ROIC",
+      kind: "profitability"
+    },
+    grossMargin: {
+      ...grossMargin,
+      label: "Gross Margin",
+      kind: "margin"
+    },
+    operatingMargin: {
+      ...operatingMargin,
+      label: "Operating Margin",
+      kind: "margin"
+    },
+    debtEquity: {
+      ...(debtEquity.value !== null ? debtEquity : longTermDebtEquity),
+      label: "Debt/Eq",
+      kind: "debt"
+    }
+  };
+}
+
+function snapshotMetric(snapshot, keys, parser, overrides = {}) {
+  for (const key of keys) {
+    const raw = snapshot[key];
+    const display = cleanMetricDisplay(raw);
+    const value = parser(raw);
+    if (value !== null) {
+      return {
+        label: overrides.label || key,
+        value,
+        display,
+        source: key,
+        kind: overrides.kind || "neutral"
+      };
+    }
+  }
+
+  return {
+    label: overrides.label || keys[0],
+    value: null,
+    display: null,
+    source: null,
+    kind: overrides.kind || "neutral"
+  };
+}
+
+function cleanMetricDisplay(value) {
+  const text = String(value || "").trim();
+  return text && text !== "-" ? text : null;
 }
 
 function parseFinvizChartData(html) {
